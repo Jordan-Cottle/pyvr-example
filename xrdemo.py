@@ -5,11 +5,9 @@ import random
 import noise
 
 import pygame
-from OpenGL import GL
 import glm
 
 from mgllib.xrwin import XRWindow
-from mgllib.glfwwin import XRGLFWWin
 from mgllib.mgl import MGL
 from mgllib.elements import ElementSingleton
 from mgllib.model.obj import OBJ

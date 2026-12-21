@@ -3,11 +3,15 @@ import time
 import math
 
 import glm
-import numpy as np
 from pympler import tracker
+
+# must precede the OpenGL/glfw imports (aligns PYOPENGL_PLATFORM + GLFW library)
+from . import windowing
 from OpenGL import GL
 import xr
+import xr.utils.gl  # Matrix4x4f and ContextObject live under xr.utils now
 
+from .glfw_context import GlfwContextProvider
 from .xr_plugin_hack import hack_pyopenxr
 from .xrinput import XRInput
 from .elements import ElementSingleton
@@ -32,16 +36,18 @@ class XRCamera(ElementSingleton):
     def cycle(self):
         if type(self.world_matrix) != type(None):
             # take original view matrix -> remove head offset -> apply world transform
-            self.prepped_matrix = (self.world_matrix.T @ self.e['XRInput'].head_transform @ np.reshape(self.matrix.as_numpy(), (4, 4))).flatten()
+            # as_numpy() is column-major; .T reproduces the flat output older pyopenxr fed this chain
+            self.prepped_matrix = (self.world_matrix.T @ self.e['XRInput'].head_transform @ self.matrix.as_numpy().T).flatten()
 
             # hacked eye pos (not accurate for separate eye positions; just based on head pos)
             # only used for specular
             self.eye_pos = [self.e['Demo'].player.world_pos.pos[0], self.pos[1] + self.e['Demo'].player.world_pos.pos[1], self.e['Demo'].player.world_pos.pos[2]]
         else:
-            self.prepped_matrix = self.matrix.as_numpy()
+            # moderngl wants flat column-major
+            self.prepped_matrix = self.matrix.as_numpy().flatten(order='F')
             self.eye_pos = list(self.pos)
 
-        self.sky_matrix = self.matrix.as_numpy()
+        self.sky_matrix = self.matrix.as_numpy().flatten(order='F')
 
 class XRState(ElementSingleton):
     def __init__(self):
@@ -82,14 +88,22 @@ class XRWindow(ElementSingleton):
         #self.mem_check = tracker.SummaryTracker()
 
     def run(self):
-        hack_pyopenxr(self.dimensions, self.title)
+        hack_pyopenxr()
 
-        with xr.ContextObject(
+        extensions = [
+            # A graphics extension is mandatory (without a headless extension)
+            xr.KHR_OPENGL_ENABLE_EXTENSION_NAME,
+        ]
+        if windowing.INTERFACE == 'EGL':
+            # Wayland-native; runtimes without it reject the instance (force PYVR_WINDOWING=glx)
+            extensions.append(xr.MNDX_EGL_ENABLE_EXTENSION_NAME)
+        print(f'[xrwin] {windowing.info_string()}')
+
+        provider = GlfwContextProvider(self.dimensions, self.title)
+        with xr.utils.gl.ContextObject(
+            context_provider=provider,
             instance_create_info=xr.InstanceCreateInfo(
-                enabled_extension_names=[
-                    # A graphics extension is mandatory (without a headless extension)
-                    xr.KHR_OPENGL_ENABLE_EXTENSION_NAME,
-                ],
+                enabled_extension_names=extensions,
             ),
         ) as context:
             self.application.init_mgl()
@@ -104,19 +118,19 @@ class XRWindow(ElementSingleton):
                 self.input.update(frame_state)
 
                 for view_index, view in enumerate(context.view_loop(frame_state)):
-                    projection = xr.Matrix4x4f.create_projection_fov(
-                        graphics_api=xr.GraphicsAPI.OPENGL,
+                    projection = xr.utils.Matrix4x4f.create_projection_fov(
+                        graphics_api=xr.utils.matrix4x4f.GraphicsAPI.OPENGL,
                         fov=view.fov,
                         near_z=0.03,
                         far_z=200.0
                     )
 
-                    to_view = xr.Matrix4x4f.create_translation_rotation_scale(
+                    to_view = xr.utils.Matrix4x4f.create_translation_rotation_scale(
                         translation=view.pose.position,
                         rotation=view.pose.orientation,
                         scale=(1.0, 1.0, 1.0),
                     )
-                    new_view = xr.Matrix4x4f.invert_rigid_body(to_view)
+                    new_view = to_view.invert_rigid_body()
 
                     GL.glClearColor(0.5, 0.5, 0.5, 1)
                     GL.glClearDepth(1.0)
